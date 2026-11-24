@@ -22,11 +22,12 @@ import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import stats
 
 HERE = Path(__file__).resolve().parent
+MAX_UPLOAD = 100 * 2**20  # 100 MB por arquivo
 WEB = HERE / "web"
 
 # --------------------------------------------------------------------------
@@ -152,7 +153,7 @@ class Ingestor:
 
     def __init__(self, conn, raw_path=None):
         self.conn = conn
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()  # UDP e uploads gravam pela mesma conexão
         self.sources = {}
         self.raw = open(raw_path, "a", encoding="utf-8") if raw_path else None
         self.version = 0  # muda a cada commit -> invalida cache do painel
@@ -183,8 +184,9 @@ class Ingestor:
                 self.commit()
 
     def commit(self):
-        self.conn.commit()
-        self.version += 1
+        with self.lock:
+            self.conn.commit()
+            self.version += 1
 
     def close_source(self, source):
         with self.lock:
@@ -194,16 +196,28 @@ class Ingestor:
                 self._end_match(st, st.last_ts)
             self.commit()
 
-    def import_file(self, path):
-        src = "arquivo:" + os.path.abspath(path)
-        before = (self.lines, self.dupes)
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for i, line in enumerate(fh):
-                self.feed(src, line, commit=False)
-                if i % 5000 == 0:
-                    self.commit()
+    def import_lines(self, src, lines):
+        """Importa um log inteiro (arquivo ou upload). Devolve (novas, duplicadas, partidas novas)."""
+        before = (self.lines, self.dupes, self._count_matches())
+        for i, line in enumerate(lines):
+            self.feed(src, line, commit=False)
+            if i % 5000 == 0:
+                self.commit()
         self.close_source(src)
-        return self.lines - before[0], self.dupes - before[1]
+        return self.lines - before[0], self.dupes - before[1], self._count_matches() - before[2]
+
+    def _count_matches(self):
+        with self.lock:
+            return self.conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+
+    def import_file(self, path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return self.import_lines("arquivo:" + os.path.abspath(path), fh)[:2]
+
+    def import_upload(self, name, data):
+        text = data.decode("utf-8", errors="replace")
+        digest = hashlib.blake2b(data, digest_size=8).hexdigest()
+        return self.import_lines(f"upload:{name}:{digest}", text.splitlines())
 
     # ---- dedup: mesma linha no mesmo segundo conta pela ordem de ocorrência ----
     def _fresh(self, st, ts, msg):
@@ -512,6 +526,30 @@ def make_handler(api):
         def json(self, obj, code=200):
             self.send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
+        def do_POST(self):
+            u = urlparse(self.path)
+            if u.path != "/api/upload":
+                return self.json({"erro": "não encontrado"}, 404)
+            if not getattr(api, "upload", False) or not api.ing:
+                return self.json({"erro": "envio de log desativado neste servidor (--sem-upload)"}, 403)
+            size = int(self.headers.get("Content-Length") or 0)
+            if size <= 0:
+                return self.json({"erro": "arquivo vazio"}, 400)
+            if size > MAX_UPLOAD:
+                return self.json({"erro": f"arquivo maior que {MAX_UPLOAD // 2**20} MB"}, 413)
+            data = self.rfile.read(size)
+            name = os.path.basename(unquote(self.headers.get("X-Filename") or "log"))[:120]
+            if b"\x00" in data[:4096] and not data.startswith(b"\xff\xff\xff\xff"):
+                return self.json({"erro": f"{name} não parece um arquivo de texto"}, 400)
+            try:
+                new, dup, matches = api.ing.import_upload(name, data)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                return self.json({"erro": str(e)}, 500)
+            print(f"[upload] {name}: {new} linhas novas, {dup} repetidas, {matches} partidas", flush=True)
+            return self.json({"arquivo": name, "novas": new, "duplicadas": dup, "partidas": matches})
+
         def do_GET(self):
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -520,6 +558,7 @@ def make_handler(api):
                 if u.path == "/api/meta":
                     data = api.cached(("meta",), lambda: stats.meta(api.conn()))
                     data = dict(data, title=getattr(api, "title", "Fragboard"),
+                                upload=bool(getattr(api, "upload", False)),
                                 version=api.ing.version if api.ing else 0,
                                 last_event=api.ing.last_event if api.ing else None)
                     return self.json(data)
@@ -560,7 +599,8 @@ def main():
     ap.add_argument("--import", dest="imports", nargs="+", metavar="LOG", help="importa arquivos e sai")
     ap.add_argument("--raw", help="anexa cada linha recebida neste arquivo")
     ap.add_argument("--secret", help="sv_logsecret do servidor, se usar")
-    ap.add_argument("--no-udp", action="store_true", help="só serve o painel")
+    ap.add_argument("--no-udp", action="store_true", help="não escuta UDP (só importação/envio de log)")
+    ap.add_argument("--sem-upload", action="store_true", help="desativa o envio de log pelo painel")
     a = ap.parse_args()
 
     stats.MIN_ROUNDS = a.min_rodadas
@@ -594,6 +634,7 @@ def main():
     h, p = a.http.rsplit(":", 1)
     api = Api(a.db, ing)
     api.title = a.titulo
+    api.upload = not a.sem_upload
     srv = ThreadingHTTPServer((h, int(p)), make_handler(api))
     print(f"[http] painel em http://{'localhost' if h == '0.0.0.0' else h}:{p}/", flush=True)
     try:

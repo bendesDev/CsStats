@@ -46,7 +46,7 @@ function draw() {
   if (!S) return;
   const v = $("#view");
   if (!S.totals.rounds) {
-    v.innerHTML = `<div class="card empty">Nenhuma rodada neste filtro.<br><span class="small">Rode <code>python3 demo.py</code> e <code>python3 collector.py --import demo_logs/*.log</code> para ver o painel com dados de exemplo.</span></div>`;
+    v.innerHTML = `<div class="card empty">Nenhuma rodada neste filtro.<br><span class="small">${META && META.upload ? "Arraste um <b>.log</b> do servidor para esta página ou use <b>⬆ Enviar log</b>. " : ""}Para ver com dados de exemplo: <code>python3 demo.py</code> e envie um arquivo de <code>demo_logs/</code>.</span></div>`;
     return;
   }
   ({ geral, jogadores, duelos, armas, mapas }[t] || geral)(v);

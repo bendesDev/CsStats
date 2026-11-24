@@ -22,7 +22,7 @@ sem dependências, sem banco externo e sem precisar de conta em lugar nenhum.
 
 ## Destaques
 
-- **Ao vivo:** o painel se atualiza sozinho durante a partida.
+- **Ao vivo ou por arquivo:** receba o log por UDP durante a partida ou só arraste o `.log` para o painel depois.
 - **Nota no estilo HLTV 1.0**, ADR, % de headshot, sobrevivência, kills por rodada.
 - **Duelos de abertura, trocas** (vingar um companheiro em até 5 s), **multi-kills e clutches** (1v1 a 1v5).
 - **Confronto direto** em matriz, maiores rivalidades e taxa de vitória de cada dupla.
@@ -60,6 +60,25 @@ python3 demo.py --udp 127.0.0.1:27500 --velocidade 20
 
 Antes de usar com dados reais, apague `fragboard.db*` para descartar os exemplos.
 
+## Duas formas de alimentar o painel
+
+**1. Enviando o log (mais simples, não mexe no servidor).** Depois da partida, pegue o arquivo
+em `cstrike/logs/` e arraste para qualquer página do painel, ou clique em **⬆ Enviar log**. Dá para
+mandar vários de uma vez. Reenviar o mesmo arquivo não duplica nada. Se não for usar o modo ao vivo,
+rode com `python3 collector.py --no-udp`.
+
+Pela linha de comando também funciona:
+
+```bash
+python3 collector.py --import cstrike/logs/*.log                                      # direto no banco
+curl --data-binary @L1124000.log -H "X-Filename: L1124000.log" http://localhost:8080/api/upload   # pela API
+```
+
+**2. Ao vivo por UDP.** O servidor manda cada linha do log para o Fragboard na hora, e o painel
+se atualiza sozinho durante a partida. Veja a configuração abaixo.
+
+As duas formas convivem: se o coletor caiu no meio da partida, envie o `.log` depois para completar.
+
 ## Configurando o servidor
 
 No `cstrike/cfg/server.cfg`:
@@ -77,9 +96,8 @@ Libere a porta **UDP 27500** no firewall da máquina do Fragboard.
 **SuperLogs: CS:S** (disponível no fórum da AlliedModders) (Metamod:Source + SourceMod).
 Sem o plugin, o painel funciona e esconde essas colunas. O rodapé avisa quais dados faltam.
 
-Se o Fragboard ficar fora do ar durante uma partida, importe depois o log do servidor:
-`python3 collector.py --import cstrike/logs/*.log`. Linhas que já entraram por UDP são ignoradas,
-então nada é contado duas vezes.
+Se o Fragboard ficar fora do ar durante uma partida, envie depois o log do servidor pelo painel.
+Linhas que já entraram por UDP são ignoradas, então nada é contado duas vezes.
 
 ## Opções
 
@@ -93,7 +111,12 @@ então nada é contado duas vezes.
 | `--import LOG...` | | importa arquivos e sai |
 | `--raw arquivo` | | grava cada linha recebida (útil para depurar) |
 | `--secret X` | | se o servidor usa `sv_logsecret` |
-| `--no-udp` | | só serve o painel |
+| `--no-udp` | | não escuta UDP (só envio/importação de log) |
+| `--sem-upload` | | desativa o envio de log pelo painel |
+
+> **Segurança:** o painel não tem login. Qualquer pessoa que acessa a página pode enviar um log e
+> mexer nas estatísticas. Em rede local isso costuma bastar. Se for expor na internet, use
+> `--sem-upload` ou coloque o painel atrás de um proxy com autenticação.
 
 ### Rodando como serviço (systemd)
 
@@ -127,8 +150,9 @@ servidor CS:S ──UDP──▶ collector.py ──▶ SQLite (WAL) ◀── s
 | `demo.py` | gerador de partidas falsas no formato real do log |
 | `web/` | `dashboard.html`, `jogador.html`, `style.css`, `common.js` (JS puro) |
 
-API JSON: `/api/meta`, `/api/summary?period=&map=`, `/api/player?id=&period=&map=` e `/api/debug`
-(linhas do log que o parser não reconheceu). `period` aceita `all`, `today`, `7d`, `30d`, `90d`
+API JSON: `/api/meta`, `/api/summary?period=&map=`, `/api/player?id=&period=&map=`, `/api/debug`
+(linhas do log que o parser não reconheceu) e `POST /api/upload` (corpo = conteúdo do `.log`,
+nome no cabeçalho `X-Filename`, até 100 MB). `period` aceita `all`, `today`, `7d`, `30d`, `90d`
 ou uma data `AAAA-MM-DD`.
 
 ### Definições

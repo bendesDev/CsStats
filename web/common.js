@@ -98,8 +98,16 @@ function renderFilters(el, meta, onChange) {
       ${meta.maps.map((m) => `<option${m === p.map ? " selected" : ""}>${esc(m)}</option>`).join("")}
     </select>
     ${hasBots ? `<label class="small muted"><input type="checkbox" id="f-bots"${p.bots === "1" ? " checked" : ""}> bots</label>` : ""}
+    ${meta.upload ? `<button id="up" type="button" title="Importar um .log do servidor (ou arraste o arquivo para a página)">⬆ Enviar log</button>
+      <input type="file" id="up-file" accept=".log,.txt,text/plain" multiple hidden>` : ""}
     <button id="theme" type="button"></button>`;
   $("#theme", el).onclick = cycleTheme;
+  UPLOAD.enabled = !!meta.upload;
+  UPLOAD.onDone = onChange;
+  if (meta.upload) {
+    $("#up", el).onclick = () => $("#up-file", el).click();
+    $("#up-file", el).onchange = (e) => { uploadFiles([...e.target.files]); e.target.value = ""; };
+  }
   applyTheme(getTheme());
   $("#f-period", el).onchange = (e) => { setParams({ period: e.target.value }, false); onChange(); };
   $("#f-map", el).onchange = (e) => { setParams({ map: e.target.value }, false); onChange(); };
@@ -285,6 +293,59 @@ function cycleTheme() {
   applyTheme(t);
   CHARTS.forEach((fn, el) => el.isConnected && fn());
 }
+
+// ---- envio de log: botão ou arrastar e soltar em qualquer lugar ----
+const UPLOAD = { enabled: false, onDone: null, busy: false };
+function toast(html, keep) {
+  let t = $("#toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; t.setAttribute("role", "status"); document.body.append(t); }
+  t.innerHTML = html + (keep ? "" : '<button class="x" aria-label="Fechar">×</button>');
+  t.hidden = false;
+  const x = t.querySelector(".x");
+  if (x) x.onclick = () => (t.hidden = true);
+  return t;
+}
+async function uploadFiles(files) {
+  if (!files.length || UPLOAD.busy) return;
+  UPLOAD.busy = true;
+  const rows = files.map((f) => ({ f, status: "na fila", cls: "muted" }));
+  const draw = (done) => toast(`<b>${done ? "Importação concluída" : "Importando log…"}</b><ul>${rows.map((r) =>
+    `<li><span>${esc(r.f.name)}</span><span class="${r.cls}">${r.status}</span></li>`).join("")}</ul>`, !done);
+  let any = false;
+  for (const r of rows) {
+    r.status = "enviando…"; draw(false);
+    try {
+      const res = await fetch("/api/upload", { method: "POST", body: r.f, headers: { "X-Filename": encodeURIComponent(r.f.name), "Content-Type": "text/plain" } });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.erro || res.statusText);
+      any = any || d.novas > 0;
+      r.cls = d.novas ? "pos" : "muted";
+      r.status = d.novas
+        ? `${fmt(d.partidas, "int")} ${d.partidas === 1 ? "partida" : "partidas"} · ${fmt(d.novas, "int")} linhas`
+        : d.duplicadas ? "já importado" : "nenhuma linha de log reconhecida";
+    } catch (e) { r.status = e.message; r.cls = "neg"; }
+  }
+  draw(true);
+  UPLOAD.busy = false;
+  if (any && UPLOAD.onDone) UPLOAD.onDone();
+}
+(() => {
+  let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  const overlay = () => {
+    let o = $("#drop");
+    if (!o) { o = document.createElement("div"); o.id = "drop"; o.innerHTML = "<div>Solte o <b>.log</b> do servidor para importar</div>"; o.hidden = true; document.body.append(o); }
+    return o;
+  };
+  addEventListener("dragenter", (e) => { if (UPLOAD.enabled && hasFiles(e)) { depth++; overlay().hidden = false; } });
+  addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; overlay().hidden = true; } });
+  addEventListener("dragover", (e) => { if (UPLOAD.enabled && hasFiles(e)) e.preventDefault(); });
+  addEventListener("drop", (e) => {
+    if (!UPLOAD.enabled || !hasFiles(e)) return;
+    e.preventDefault(); depth = 0; overlay().hidden = true;
+    uploadFiles([...e.dataTransfer.files]);
+  });
+})();
 
 function header(active) {
   return `<header class="top"><div class="wrap">

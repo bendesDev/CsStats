@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fragboard</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23e8a33d'/><circle cx='16' cy='16' r='8' fill='none' stroke='%231a1405' stroke-width='2.5'/><path d='M16 4v7M16 21v7M4 16h7M21 16h7' stroke='%231a1405' stroke-width='2.5' stroke-linecap='round'/></svg>">
+</head>
+<body>
+<div id="hdr"></div>
+<main class="wrap">
+  <nav class="tabs" role="tablist" id="tabs">
+    <button role="tab" data-tab="geral">Visão geral</button>
+    <button role="tab" data-tab="jogadores">Jogadores</button>
+    <button role="tab" data-tab="duelos">Duelos e duplas</button>
+    <button role="tab" data-tab="armas">Armas</button>
+    <button role="tab" data-tab="mapas">Mapas e economia</button>
+  </nav>
+  <div id="view"></div>
+  <footer id="foot"></footer>
+</main>
+<script src="/common.js"></script>
+<script>
+"use strict";
+let S = null, META = null;
+$("#hdr").innerHTML = header();
+
+const tab = () => getParams().tab || "geral";
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => { setParams({ tab: b.dataset.tab === "geral" ? "" : b.dataset.tab }, false); draw(); });
+window.addEventListener("popstate", load);
+
+async function load() {
+  $("#view").classList.add("loading");
+  META = await api("/api/meta");
+  renderFilters($("#filters"), META, load);
+  const p = getParams();
+  S = await api("/api/summary", { period: p.period, map: p.map, bots: p.bots });
+  $("#view").classList.remove("loading");
+  draw();
+}
+
+function draw() {
+  const t = tab();
+  document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === t));
+  if (!S) return;
+  const v = $("#view");
+  if (!S.totals.rounds) {
+    v.innerHTML = `<div class="card empty">Nenhuma rodada neste filtro.<br><span class="small">Rode <code>python3 demo.py</code> e <code>python3 collector.py --import demo_logs/*.log</code> para ver o painel com dados de exemplo.</span></div>`;
+    return;
+  }
+  ({ geral, jogadores, duelos, armas, mapas }[t] || geral)(v);
+  const f = S.flags;
+  const miss = [!f.damage && "dano (mp_logdetail 3)", !f.headshot && "headshot (SuperLogs)", !f.mvp && "MVP (SuperLogs)", !f.buys && "compras"].filter(Boolean);
+  $("#foot").innerHTML = miss.length ? `Sem dados de ${miss.join(", ")} neste período. Essas colunas ficam ocultas.` : "";
+}
+
+const eligible = (r) => r.rounds >= S.min_rounds;
+
+// ------------------------------------------------------------------ geral
+function geral(v) {
+  const T = S.totals, f = S.flags;
+  const top = S.players.filter(eligible).slice(0, 10);
+  v.innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><b>${fmt(T.matches, "int")}</b><span>partidas em ${T.days} ${T.days === 1 ? "dia" : "dias"}</span></div>
+      <div class="kpi"><b>${fmt(T.rounds, "int")}</b><span>rodadas</span></div>
+      <div class="kpi"><b>${fmt(T.kills, "int")}</b><span>kills</span></div>
+      ${f.headshot ? `<div class="kpi"><b>${fmt(T.hs, "pct")}</b><span>das kills na cabeça</span></div>` : ""}
+      <div class="kpi"><b>${fmt(T.clutches, "int")}</b><span>clutches vencidos</span></div>
+      <div class="kpi"><b>${fmt(T.aces, "int")}</b><span>aces (5 kills)</span></div>
+    </div>
+    <section class="card"><h2>Prêmios <span class="muted">· mínimo de rodadas para concorrer</span></h2>
+      <div class="awards">${S.awards.map((a) => `
+        <div class="award" title="${esc(a.desc)}"><div class="ic">${AWARD_ICONS[a.icon] || "🏆"}</div>
+          <div><div class="t">${esc(a.title)}</div><div class="w">${playerLink(a.id, a.name)}</div><div class="v">${fmt(a.value, a.fmt)} · ${esc(a.desc)}</div></div></div>`).join("")}
+      </div></section>
+    <div class="grid g-side">
+      <div><section class="card"><h2>Ranking por nota <span class="muted">· escala 0–2, traço = média do grupo</span></h2>
+        <div id="rank"></div></section>
+        <section class="card"><h2>Rodadas por dia</h2><div id="days"></div></section></div>
+      <div>
+        <section class="card"><h2>Lado vencedor</h2>${split(S.sides.ct, S.sides.t)}
+          <div class="note">${fmt(S.sides.rounds, "int")} rodadas no período.</div></section>
+        <section class="card"><h2>Últimas partidas <span class="muted">· placar CT : TR</span></h2><div id="matches"></div></section>
+      </div>
+    </div>`;
+  sortableTable($("#rank"), [
+    { key: "name", label: "Jogador", render: (r) => playerLink(r.id, r.name) },
+    { key: "rating", label: "Nota", num: true, render: (r) => bar(r.rating, "rating", "num2", { avg: S.avg.rating }) },
+    { key: "kd", label: "K/D", num: true, render: (r) => fmt(r.kd) },
+    { key: "diff", label: "+/−", num: true, render: (r) => `<span class="${r.diff >= 0 ? "pos" : "neg"}">${signed(r.diff)}</span>` },
+    { key: "rounds", label: "Rod.", num: true },
+  ], top, { sort: "rating", rank: true, empty: `Ninguém com ${S.min_rounds}+ rodadas ainda.` });
+  $("#matches").innerHTML = S.matches.slice(0, 8).map((m) => `
+    <div class="match"><div><span class="map">${esc(m.map)}</span> <span class="meta">${fdate(m.started_at, true)}</span></div>
+      <div class="score"><span class="side-ct">${m.ct}</span> : <span class="side-t">${m.t}</span></div>
+      <div class="meta">${m.top ? `destaque: ${playerLink(m.top.id, m.top.name)} · ${m.top.kills} kills` : ""}</div></div>`).join("");
+  columnChart($("#days"), S.days.map((d) => fday(d.day)), S.days.map((d) => d.rounds), {
+    label: "Rodadas por dia", tip: (i) => `<b>${fday(S.days[i].day)}</b>${S.days[i].rounds} rodadas · ${S.days[i].kills} kills`,
+  });
+}
+
+// ------------------------------------------------------------------ jogadores
+function jogadores(v) {
+  const f = S.flags, A = S.avg;
+  v.innerHTML = `<section class="card"><h2>Todos os jogadores <span class="muted">· clique no cabeçalho para ordenar · em cinza: menos de ${S.min_rounds} rodadas</span></h2><div id="tbl"></div>
+    <div class="note">Nota no estilo HLTV 1.0 (kills, sobrevivência e multi-kills por rodada; 1,00 = média). Abertura = duelos que abrem a rodada (venceu/perdeu). Troca = matou quem matou um companheiro em até 5 s. As barras usam escala fixa; o traço marca a média do grupo.</div></section>`;
+  const cols = [
+    { key: "name", label: "Jogador", render: (r) => playerLink(r.id, r.name) + (r.bot ? '<span class="tag">BOT</span>' : "") },
+    { key: "rating", label: "Nota", num: true, render: (r) => bar(r.rating, "rating", "num2", { avg: A.rating }) },
+    { key: "kd", label: "K/D", num: true, render: (r) => bar(r.kd, "kd", "num2", { avg: A.kd }) },
+    { key: "kills", label: "K", num: true },
+    { key: "deaths", label: "D", num: true },
+    { key: "diff", label: "+/−", num: true, render: (r) => `<span class="${r.diff >= 0 ? "pos" : "neg"}">${signed(r.diff)}</span>` },
+    f.damage && { key: "adr", label: "ADR", num: true, title: "dano médio por rodada", render: (r) => bar(r.adr, "adr", "num1", { avg: A.adr }) },
+    f.headshot && { key: "hs", label: "HS", num: true, render: (r) => bar(r.hs, "hs", "pct", { avg: A.hs }) },
+    { key: "kpr", label: "KPR", num: true, title: "kills por rodada", render: (r) => fmt(r.kpr) },
+    { key: "surv", label: "Sobrev.", num: true, title: "rodadas terminadas vivo", render: (r) => fmt(r.surv, "pct") },
+    { key: "op_pct", label: "Abertura", num: true, title: "duelos de abertura vencidos/perdidos", render: (r) => `${r.op_win}/${r.op_loss} <span class="muted">${fmt(r.op_pct, "pct")}</span>` },
+    { key: "trade_k", label: "Trocas", num: true },
+    { key: "multi", label: "3K+", num: true, title: "rodadas com 3 ou mais kills" },
+    { key: "k5", label: "Ace", num: true },
+    { key: "clutch_won", label: "Clutch", num: true, title: "clutches vencidos/tentados", render: (r) => `${r.clutch_won}/${r.clutch_att}` },
+    f.mvp && { key: "mvp", label: "MVP", num: true },
+    { key: "win", label: "Vitória", num: true, render: (r) => fmt(r.win, "pct") },
+    { key: "rounds", label: "Rod.", num: true },
+  ].filter(Boolean);
+  sortableTable($("#tbl"), cols, S.players, { sort: "rating", rank: true, rowClass: (r) => eligible(r) ? "" : "low", lowLast: (r) => (eligible(r) ? 0 : 1) });
+}
+
+// ------------------------------------------------------------------ duelos
+function duelos(v) {
+  const ps = S.players.filter(eligible);
+  const ids = ps.map((p) => p.id);
+  const h = {};
+  let max = 1, min = Infinity;
+  for (const x of S.h2h) { if (ids.includes(x.a) && ids.includes(x.b)) { h[x.a + "|" + x.b] = x.n; max = Math.max(max, x.n); min = Math.min(min, x.n); } }
+  if (!isFinite(min) || min >= max) min = 0;
+  v.innerHTML = `
+    <section class="card"><h2>Confronto direto <span class="muted">· linha matou coluna</span></h2>
+      <div class="sub">Passe o mouse para ver o placar dos dois lados. Cor mais forte = mais kills (escala do menor ao maior valor da tabela).</div>
+      <div class="tbl-wrap"><table class="matrix" id="mx"></table></div></section>
+    <div class="grid g2">
+      <section class="card"><h2>Maiores rivalidades</h2><div id="riv"></div></section>
+      <section class="card"><h2>Duplas <span class="muted">· mesmo time, 5+ rodadas</span></h2><div id="duo" class="scroll"></div></section>
+    </div>`;
+  if (ids.length < 2) { $("#mx").innerHTML = `<tr><td class="empty">Precisa de 2+ jogadores com ${S.min_rounds}+ rodadas.</td></tr>`; }
+  else {
+    const short = (n) => n.length > 12 ? n.slice(0, 11) + "…" : n;
+    $("#mx").innerHTML = `<tr><th></th>${ps.map((p) => `<th class="col"><span>${esc(short(p.name))}</span></th>`).join("")}</tr>` +
+      ps.map((a) => `<tr><th class="row">${playerLink(a.id, short(a.name))}</th>${ps.map((b) => {
+        if (a.id === b.id) return `<td class="self"><div></div></td>`;
+        const n = h[a.id + "|" + b.id] || 0, back = h[b.id + "|" + a.id] || 0;
+        const pct = n ? Math.round(12 + ((n - min) / (max - min)) * 88) : 0;
+        const ink = pct > 55 ? "#fff" : "var(--text)";
+        return `<td title="${esc(a.name)} matou ${esc(b.name)} ${n}× · ${esc(b.name)} matou ${esc(a.name)} ${back}×"><div style="background:color-mix(in srgb, var(--seq-1) ${pct}%, var(--seq-0));color:${ink}">${n || ""}</div></td>`;
+      }).join("")}</tr>`).join("");
+  }
+  $("#riv").innerHTML = S.rivals.length ? `<div class="tbl-wrap"><table><thead><tr><th>Dupla</th><th class="n">Placar</th><th>Quem leva</th></tr></thead><tbody>${S.rivals.slice(0, 10).map((r) => {
+    const tot = r.ab + r.ba || 1;
+    return `<tr><td>${playerLink(r.a, r.a_name)} × ${playerLink(r.b, r.b_name)}</td><td class="n"><b>${r.ab}</b> : <b>${r.ba}</b></td>
+      <td style="min-width:140px">${split(r.ab, r.ba, [esc(r.a_name.slice(0, 8)), esc(r.b_name.slice(0, 8))])}</td></tr>`;
+  }).join("")}</tbody></table></div><div class="note">Azul: primeiro nome; laranja: segundo.</div>` : '<div class="empty">Sem confrontos.</div>';
+  sortableTable($("#duo"), [
+    { key: "a_name", label: "Dupla", render: (r) => `${playerLink(r.a, r.a_name)} + ${playerLink(r.b, r.b_name)}` },
+    { key: "win", label: "Vitória", num: true, render: (r) => bar(r.win, "duo", "pct") },
+    { key: "kpr", label: "Kills/rod.", num: true, title: "kills somadas da dupla por rodada", render: (r) => fmt(r.kpr) },
+    { key: "rounds", label: "Rod.", num: true },
+  ], S.duos, { sort: "win", empty: "Nenhuma dupla com 5+ rodadas." });
+}
+
+// ------------------------------------------------------------------ armas
+function armas(v) {
+  v.innerHTML = `<section class="card"><h2>Armas</h2><div id="w"></div></section>`;
+  sortableTable($("#w"), [
+    { key: "weapon", label: "Arma", render: (r) => `<b>${esc(wname(r.weapon))}</b>` },
+    { key: "kills", label: "Kills", num: true },
+    { key: "share", label: "Do total", num: true, render: (r) => bar(r.share, "share", "pct", { max: 0.5 }) },
+    S.flags.headshot && { key: "hs", label: "HS", num: true, render: (r) => bar(r.hs, "hs", "pct") },
+    { key: "top", label: "Quem mais usa", sort: (r) => r.top[0]?.kills, render: (r) => r.top.map((t) => `${playerLink(t.id, t.name)} <span class="muted">${t.kills}</span>`).join(" · ") },
+  ].filter(Boolean), S.weapons, { sort: "kills" });
+}
+
+// ------------------------------------------------------------------ mapas
+function mapas(v) {
+  const E = S.eco;
+  v.innerHTML = `
+    <section class="card"><h2>Mapas</h2><div id="mp"></div>
+      <div class="legend"><span><i style="background:var(--ct)"></i>vitórias CT</span><span><i style="background:var(--t)"></i>vitórias TR</span></div></section>
+    ${S.flags.buys ? `<div class="grid g2">
+      <section class="card"><h2>Vitória por tipo de compra</h2>
+        <div class="sub">Gasto médio do time na rodada: eco &lt; $1.000, forçado &lt; $2.500, completo acima. Pistola = 1ª rodada.</div><div id="eco"></div></section>
+      <section class="card"><h2>Compra contra compra</h2>
+        <div class="sub">${E.upsets} vitórias de time mais pobre contra time mais rico (zebras).</div><div id="ecovs"></div></section></div>` : ""}`;
+  sortableTable($("#mp"), [
+    { key: "map", label: "Mapa", render: (r) => `<b>${esc(r.map)}</b>` },
+    { key: "matches", label: "Partidas", num: true },
+    { key: "rounds", label: "Rodadas", num: true },
+    { key: "ct", label: "CT × TR", render: (r) => `<div style="min-width:180px">${split(r.ct, r.t)}</div>` },
+    S.flags.headshot && { key: "hs", label: "HS", num: true, render: (r) => fmt(r.hs, "pct") },
+    { key: "op_conv", label: "Abertura → vitória", num: true, title: "rodadas vencidas pelo time que fez a primeira kill", render: (r) => fmt(r.op_conv, "pct") },
+    { key: "plants", label: "Bombas", num: true, render: (r) => `${r.plants} <span class="muted">/ ${r.defuses} desarm.</span>` },
+    { key: "best", label: "Melhor K/D", sort: (r) => r.best?.kd, render: (r) => r.best ? `${playerLink(r.best.id, r.best.name)} <span class="muted">${fmt(r.best.kd)}</span>` : "—" },
+  ].filter(Boolean), S.maps, { sort: "rounds" });
+  if (!S.flags.buys) return;
+  sortableTable($("#eco"), [
+    { key: "label", label: "Compra" },
+    { key: "win", label: "Vitória", num: true, render: (r) => bar(r.win, "win", "pct") },
+    { key: "rounds", label: "Rodadas", num: true },
+  ], E.cats, { sort: "win" });
+  sortableTable($("#ecovs"), [
+    { key: "us_label", label: "Time", render: (r) => `${esc(r.us_label)} <span class="muted">vs</span> ${esc(r.them_label)}` },
+    { key: "win", label: "Vitória", num: true, render: (r) => bar(r.win, "win", "pct") },
+    { key: "rounds", label: "Rodadas", num: true },
+  ], E.vs, { sort: "win" });
+}
+
+load().catch((e) => { $("#view").innerHTML = `<div class="card empty">Erro ao carregar: ${esc(e.message)}</div>`; });
+watchLive(() => load());
+</script>
+</body>
+</html>

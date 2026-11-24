@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jogador · Fragboard</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23e8a33d'/><circle cx='16' cy='16' r='8' fill='none' stroke='%231a1405' stroke-width='2.5'/><path d='M16 4v7M16 21v7M4 16h7M21 16h7' stroke='%231a1405' stroke-width='2.5' stroke-linecap='round'/></svg>">
+</head>
+<body>
+<div id="hdr"></div>
+<main class="wrap">
+  <div id="view"></div>
+</main>
+<script src="/common.js"></script>
+<script>
+"use strict";
+$("#hdr").innerHTML = header();
+window.addEventListener("popstate", load);
+
+const CMP = [
+  // chave, rótulo, formato, dica
+  ["rating", "Nota", "num2", "HLTV 1.0: 1,00 = média"],
+  ["kd", "K/D", "num2", "kills ÷ mortes"],
+  ["adr", "ADR", "num1", "dano médio por rodada"],
+  ["hs", "Headshot", "pct", "kills na cabeça"],
+  ["kpr", "Kills por rodada", "num2", ""],
+  ["surv", "Sobrevivência", "pct", "rodadas terminadas vivo"],
+  ["op_pct", "Duelos de abertura", "pct", "venceu o primeiro duelo da rodada"],
+  ["trade_pr", "Trocas por rodada", "num2", "vingou um companheiro em até 5 s"],
+  ["clutch_pct", "Clutches", "pct", "venceu como último vivo"],
+  ["win", "Rodadas vencidas", "pct", ""],
+];
+
+async function load() {
+  const p = getParams();
+  const [meta, d] = await Promise.all([
+    api("/api/meta"),
+    p.id ? api("/api/player", { id: p.id, period: p.period, map: p.map, bots: p.bots }).catch((e) => ({ erro: e.message })) : null,
+  ]);
+  renderFilters($("#filters"), meta, load);
+  const v = $("#view");
+  const picker = `<select id="pick" aria-label="Trocar jogador"><option value="">Escolher jogador…</option>${meta.players.filter((x) => !x.bot || p.bots === "1").map((x) =>
+    `<option value="${esc(x.id)}"${x.id === p.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select>`;
+  if (!d || d.erro) {
+    v.innerHTML = `<div class="hero"><h1>${d?.erro ? "Jogador não encontrado" : "Escolha um jogador"}</h1><div class="big">${picker}</div></div>`;
+    bindPick();
+    return;
+  }
+  setTitle(meta.title, d.name);
+  if (d.empty) {
+    v.innerHTML = `<div class="hero"><div class="avatar">${esc(d.name[0] || "?")}</div><div><h1>${esc(d.name)}</h1></div><div class="big">${picker}</div></div>
+      <div class="card empty">${esc(d.name)} não jogou nenhuma rodada neste filtro.</div>`;
+    bindPick();
+    return;
+  }
+  render(v, d, picker);
+  bindPick();
+}
+function bindPick() {
+  const s = $("#pick");
+  if (s) s.onchange = (e) => { if (e.target.value) { setParams({ id: e.target.value }, false); load(); } };
+}
+
+function render(v, d, picker) {
+  const s = d.stats, A = d.avg, f = d.flags, R = d.rank;
+  const small = s.rounds < d.min_rounds;
+  v.innerHTML = `
+    <div class="hero">
+      <div class="avatar">${esc((d.name[0] || "?").toUpperCase())}</div>
+      <div><h1>${esc(d.name)}${d.bot ? '<span class="tag">BOT</span>' : ""}</h1>
+        <div class="meta">${s.rounds} rodadas · ${s.matches} partidas · ${fdate(d.first_seen)} a ${fdate(d.last_seen)}
+        ${R.rating.pos ? ` · <b>${R.rating.pos}º</b> de ${R.rating.of} na nota` : ""}</div>
+        <div style="margin-top:8px">${picker}</div></div>
+      <div class="big"><b>${fmt(s.rating)}</b><span class="muted">nota · ${s.kills} K / ${s.deaths} D · <span class="${s.diff >= 0 ? "pos" : "neg"}">${signed(s.diff)}</span></span></div>
+    </div>
+    ${small ? `<div class="card note" style="margin-bottom:14px">Amostra pequena (menos de ${d.min_rounds} rodadas): os números ainda variam muito.</div>` : ""}
+
+    <div class="grid g-side">
+      <section class="card"><h2>Comparado ao grupo <span class="muted">· traço = média de ${d.group_size} jogadores</span></h2>
+        <div class="tbl-wrap"><table class="cmp"><tbody>${CMP.filter(([k]) => s[k] !== null && s[k] !== undefined).map(([k, label, kind, hint]) => {
+          const val = s[k], avg = A[k], rk = R[k];
+          const dlt = avg ? val / avg - 1 : null;
+          return `<tr><td title="${esc(hint)}">${label}</td>
+            <td class="bar-cell">${bar(val, k, kind, { avg })}</td>
+            <td class="n muted">grupo ${fmt(avg, kind)}</td>
+            <td class="n ${dlt > 0.05 ? "pos" : dlt < -0.05 ? "neg" : "muted"}">${dlt == null ? "" : (dlt > 0 ? "+" : "") + fmt(dlt, "pct")}</td>
+            <td class="n muted">${rk && rk.pos ? rk.pos + "º/" + rk.of : ""}</td></tr>`;
+        }).join("")}</tbody></table></div></section>
+      <div>
+        <section class="card"><h2>Pontos fortes</h2>${d.strong.length ? `<ul class="ins good">${d.strong.map((x) => `<li>${esc(x.text)}</li>`).join("")}</ul>` : `<div class="muted">${esc(d.insight_note || "Nada muito acima da média por enquanto.")}</div>`}</section>
+        <section class="card"><h2>A melhorar</h2>${d.weak.length ? `<ul class="ins bad">${d.weak.map((x) => `<li>${esc(x.text)}</li>`).join("")}</ul>` : `<div class="muted">${esc(d.insight_note || "Nada muito abaixo da média. Bom sinal.")}</div>`}</section>
+      </div>
+    </div>
+
+    <section class="card"><h2>K/D por dia</h2><div id="trend"></div>
+      <div class="legend"><span><i class="line" style="background:var(--ct)"></i>${esc(d.name)}</span><span><i class="dash"></i>média do grupo no dia</span></div></section>
+
+    <div class="grid g3">
+      ${d.sides.map((x) => `<section class="card"><h2 class="side-${x.side.toLowerCase()}">${x.side === "CT" ? "Contra-terrorista" : "Terrorista"}</h2>
+        <div class="stat3">
+          <div><b>${fmt(x.win, "pct")}</b><span>vitórias</span></div>
+          <div><b>${fmt(x.kd)}</b><span>K/D</span></div>
+          <div><b>${f.damage ? fmt(x.adr, "num1") : x.kills}</b><span>${f.damage ? "ADR" : "kills"}</span></div>
+        </div><div class="note">${x.rounds} rodadas · ${x.kills} K / ${x.deaths} D</div></section>`).join("")}
+      <section class="card"><h2>Momentos</h2>
+        <div class="chips">
+          <span class="chip">2K <b>${s.k2}</b></span><span class="chip">3K <b>${s.k3}</b></span><span class="chip">4K <b>${s.k4}</b></span><span class="chip">Ace <b>${s.k5}</b></span>
+          <span class="chip">Abriu <b>${s.op_win}</b> / morreu primeiro <b>${s.op_loss}</b></span>
+          <span class="chip">Trocas <b>${s.trade_k}</b></span><span class="chip">Morte trocada <b>${s.traded_d}</b></span>
+          ${f.mvp ? `<span class="chip">MVP <b>${s.mvp}</b></span>` : ""}
+          <span class="chip">Bombas <b>${s.plants}</b></span><span class="chip">Desarmes <b>${s.defuses}</b></span>
+          ${s.knife ? `<span class="chip">Faca <b>${s.knife}</b></span>` : ""}${s.teamkills ? `<span class="chip">Fogo amigo <b>${s.teamkills}</b></span>` : ""}
+        </div>
+        ${d.clutches.length ? `<div class="note" style="margin-top:12px">Clutches: ${d.clutches.map((c) => `1v${c.vs} <b>${c.won}/${c.att}</b>`).join(" · ")}</div>` : ""}
+      </section>
+    </div>
+
+    <div class="grid g2">
+      <section class="card"><h2>Mapas</h2><div id="maps"></div></section>
+      <section class="card"><h2>Armas</h2><div id="weapons"></div></section>
+    </div>
+    <div class="grid g2">
+      <section class="card"><h2>Rivais <span class="muted">· kills e mortes contra cada adversário</span></h2><div id="rivals"></div></section>
+      <section class="card"><h2>Companheiros <span class="muted">· vitória jogando no mesmo time</span></h2><div id="mates"></div></section>
+    </div>
+    ${d.buys ? `<section class="card"><h2>Compras</h2>
+      <div class="grid g2"><div>
+        <div class="sub">Gasto médio por rodada: <b>$${fmt(d.buys.spend_avg, "int")}</b> (grupo $${fmt(d.buys.group_spend_avg, "int")})</div>
+        <div class="chips">${d.buys.items.map((i) => `<span class="chip">${esc(wname(i.item))} <b>${i.n}</b></span>`).join("")}</div></div>
+        <div id="eco"></div></div></section>` : ""}`;
+
+  lineChart($("#trend"), d.days.map((x) => fday(x.day)), [
+    { name: d.name, values: d.days.map((x) => x.kd), color: "var(--ct)" },
+    { name: "Média do grupo", values: d.days.map((x) => x.group_kd), color: "var(--avg)", dash: true },
+  ], { label: "K/D por dia", ref: 1, tipExtra: (i) => `<div class="muted">${d.days[i].kills} K / ${d.days[i].deaths} D em ${d.days[i].rounds} rodadas</div>` });
+
+  sortableTable($("#maps"), [
+    { key: "map", label: "Mapa", render: (r) => `<b>${esc(r.map)}</b>` },
+    { key: "kd", label: "K/D", num: true, render: (r) => bar(r.kd, "kd", "num2", { avg: A.kd }) },
+    f.damage && { key: "adr", label: "ADR", num: true, render: (r) => fmt(r.adr, "num1") },
+    { key: "win", label: "Vitória", num: true, render: (r) => fmt(r.win, "pct") },
+    { key: "rounds", label: "Rod.", num: true },
+  ].filter(Boolean), d.maps, { sort: "rounds" });
+
+  sortableTable($("#weapons"), [
+    { key: "weapon", label: "Arma", render: (r) => esc(wname(r.weapon)) },
+    { key: "kills", label: "Kills", num: true },
+    { key: "share", label: "Das kills", num: true, render: (r) => bar(r.share, "share", "pct") },
+    f.headshot && { key: "hs", label: "HS", num: true, render: (r) => r.kills >= 5 ? fmt(r.hs, "pct") : '<span class="muted">—</span>' },
+    f.damage && { key: "dmg", label: "Dano", num: true },
+  ].filter(Boolean), d.weapons.filter((w) => w.kills > 0).slice(0, 12), { sort: "kills" });
+
+  sortableTable($("#rivals"), [
+    { key: "name", label: "Adversário", render: (r) => playerLink(r.id, r.name) },
+    { key: "kills", label: "Matou", num: true },
+    { key: "deaths", label: "Morreu", num: true },
+    { key: "net", label: "Saldo", num: true, render: (r) => `<span class="${r.net >= 0 ? "pos" : "neg"}">${signed(r.net)}</span>` },
+  ], d.rivals, { sort: "kills", empty: "Sem confrontos." });
+
+  sortableTable($("#mates"), [
+    { key: "name", label: "Companheiro", render: (r) => playerLink(r.id, r.name) },
+    { key: "win", label: "Vitória juntos", num: true, render: (r) => bar(r.win, "win", "pct", { avg: s.win }) },
+    { key: "rounds", label: "Rod.", num: true },
+  ], d.mates, { sort: "rounds", empty: "Sem companheiros com 3+ rodadas." });
+
+  if (d.buys) sortableTable($("#eco"), [
+    { key: "label", label: "Compra do time" },
+    { key: "win", label: "Vitória", num: true, render: (r) => bar(r.win, "win", "pct") },
+    { key: "rounds", label: "Rod.", num: true },
+  ], d.buys.eco, { sort: "rounds" });
+}
+
+load().catch((e) => { $("#view").innerHTML = `<div class="card empty">Erro ao carregar: ${esc(e.message)}</div>`; });
+watchLive(() => load(), 15000);
+</script>
+</body>
+</html>

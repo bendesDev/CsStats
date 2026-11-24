@@ -1,0 +1,8 @@
+# dados locais
+fragboard.db*
+*.db
+*.db-wal
+*.db-shm
+raw.log
+demo_logs/
+__pycache__/
